@@ -19,6 +19,18 @@ Farming is one of the major sectors that influences a country’s economic growt
   -   For the last application, that is the plant disease prediction application, the user can input an image of a diseased plant leaf, and the application will predict what disease it is and will also give a little background about the disease and suggestions to cure it.
 
   
+## START
+Python 3.9 (the pinned versions of torch and scikit-learn need it).
+```bash
+pip install -r requirements.txt
+flask --app app create-admin NAME     # the first administrator, asks for a password
+python app.py                         # http://localhost:8000
+```
+- The first start unpacks the two models from `models.zip` and creates an empty database.
+- The weather comes from [open-meteo.com](https://open-meteo.com). No key is needed.
+- Set `SECRET_KEY` in the environment, otherwise every restart logs everybody out.
+- Only an administrator sees `/admindashboard` and can add other administrators at `/reg`.
+
 ## Contributors:
 
 -[krishnakumar]
