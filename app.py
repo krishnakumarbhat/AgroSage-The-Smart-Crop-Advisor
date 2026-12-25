@@ -408,5 +408,9 @@ def reg():
     return render_template("reg.html", form=form)
 
 
+# The database is not part of the repository: create the empty tables on the first start.
+with app.app_context():
+    db.create_all()
+
 if __name__ == "__main__":
     app.run(debug=True,port=8000)
