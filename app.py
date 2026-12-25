@@ -11,9 +11,14 @@ from datetime import datetime
 import requests
 import numpy as np
 import pandas as pd
-import config
 import pickle
 import io
+import os
+import pathlib
+import secrets
+import zipfile
+from functools import wraps
+import click
 import torch
 from torchvision import transforms
 from PIL import Image
@@ -22,6 +27,11 @@ from utils.fertilizer import fertilizer_dic
 from utils.disease import disease_dic
 
 # -------------------------LOADING THE TRAINED MODELS -----------------------------------------------
+
+# The two model files are in models.zip: unpack them on the first start
+if not pathlib.Path('models/plant_disease_model.pth').exists() and pathlib.Path('models.zip').exists():
+    with zipfile.ZipFile('models.zip') as box:
+        box.extractall('.')
 
 # Loading crop recommendation model
 crop_recommendation_model_path = 'models/RandomForest.pkl'
@@ -80,25 +90,20 @@ disease_model.eval()
 
 def weather_fetch(city_name):
     """
-    Fetch and returns the temperature and humidity of a city
+    Temperature (Celsius) and humidity (percent) in a city now, from open-meteo.com, which needs no key
     :params: city_name
-    :return: temperature, humidity
+    :return: temperature, humidity; None if the city is unknown or the service does not answer
     """
-    api_key = config.weather_api_key
-    base_url = "http://api.openweathermap.org/data/2.5/weather?"
-
-    complete_url = base_url + "appid=" + api_key + "&q=" + city_name
-    response = requests.get(complete_url)
-    x = response.json()
-
-    if x["cod"] != "404":
-        y = x["main"]
-
-        temperature = round((y["temp"] - 273.15), 2)
-        humidity = y["humidity"]
-        return temperature, humidity
-    else:
+    try:
+        places = requests.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": city_name, "count": 10}, timeout=10).json().get("results") or []
+        if not places:
+            return None
+        place = next((p for p in places if p.get("country_code") == "IN"), places[0])
+        now = requests.get("https://api.open-meteo.com/v1/forecast", params={"latitude": place["latitude"], "longitude": place["longitude"], "current": "temperature_2m,relative_humidity_2m"}, timeout=10).json()["current"]
+        return round(now["temperature_2m"], 2), now["relative_humidity_2m"]
+    except (requests.RequestException, KeyError, ValueError):
         return None
+
 
 def predict_image(img, model=disease_model):
     """
@@ -128,7 +133,7 @@ app = Flask(__name__)
 db = SQLAlchemy(app)
 bcrypt = Bcrypt(app)
 app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///database.db"
-app.config["SECRET_KEY"] = 'thisissecretkey'
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)  # without SECRET_KEY, a restart logs everybody out
 
 
 
@@ -140,17 +145,36 @@ login_manager.login_view = "login"
 
 @login_manager.user_loader
 def load_user(user_id):
-    return User.query.get(int(user_id))
+    kind, _, number = user_id.partition("-")
+    table = {"user": User, "admin": UserAdmin}.get(kind)
+    return table.query.get(int(number)) if table and number.isdigit() else None
+
+
+def admin_required(view):
+    """Only for administrators; a normal user has to log in as one."""
+    @wraps(view)
+    def guarded(*args, **kwargs):
+        if not isinstance(current_user._get_current_object(), UserAdmin):
+            return redirect(url_for("AdminLogin"))
+        return view(*args, **kwargs)
+    return guarded
+
 
 class User(db.Model,UserMixin):
     id = db.Column(db.Integer,primary_key=True)
     username = db.Column(db.String(20), nullable=False, unique=True)
     password = db.Column(db.String(80), nullable=False)
 
+    def get_id(self):
+        return f"user-{self.id}"
+
 class UserAdmin(db.Model,UserMixin):
     id = db.Column(db.Integer,primary_key=True)
     username = db.Column(db.String(20), nullable=False, unique=True)
     password = db.Column(db.String(80), nullable=False)
+
+    def get_id(self):
+        return f"admin-{self.id}"
 
 class RegisterForm(FlaskForm):
     username=StringField(validators=[InputRequired(),Length(min=5,max=20)],render_kw={"placeholder":"username"})
@@ -278,8 +302,8 @@ def disease_prediction():
 
             prediction = Markup(str(disease_dic[prediction]))
             return render_template('disease-result.html', prediction=prediction, title=title)
-        except:
-            pass
+        except (OSError, ValueError, RuntimeError, KeyError):
+            app.logger.exception("the picture could not be used")
     return render_template('disease.html', title=title)
 
 
@@ -304,8 +328,9 @@ def crop_prediction():
         # state = request.form.get("stt")
         city = request.form.get("city")
 
-        if weather_fetch(city) != None:
-            temperature, humidity = weather_fetch(city)
+        weather = weather_fetch(city)
+        if weather is not None:
+            temperature, humidity = weather
             data = np.array([[N, P, K, temperature, humidity, ph, rainfall]])
             my_prediction = crop_recommendation_model.predict(data)
             final_prediction = my_prediction[0]
@@ -340,8 +365,9 @@ def fert_recommend():
     n = nr - N
     p = pr - P
     k = kr - K
-    temp = {abs(n): "N", abs(p): "P", abs(k): "K"}
-    max_value = temp[max(temp.keys())]
+    if n == p == k == 0:
+        return render_template('fertilizer-result.html', recommendation="Your soil already has the right values for this crop.", title=title)
+    max_value = max((abs(n), "N"), (abs(p), "P"), (abs(k), "K"))[1]
     if max_value == "N":
         if n < 0:
             key = 'NHigh'
@@ -363,16 +389,11 @@ def fert_recommend():
     return render_template('fertilizer-result.html', recommendation=response, title=title)
 
 
-@app.route("/display")
-def querydisplay():
-    alltodo = ContactUs.query.all()
-    return render_template("display.html",alltodo=alltodo)
-
 @app.route("/AdminLogin", methods=['GET', 'POST'])
 def AdminLogin():
 
     form = LoginForm()
-    if current_user.is_authenticated:
+    if isinstance(current_user._get_current_object(), UserAdmin):
          return redirect(url_for('admindashboard'))
 
     elif form.validate_on_submit():
@@ -388,17 +409,18 @@ def AdminLogin():
     # return render_template("adminlogin.html")
 
 @app.route("/admindashboard")
-@login_required
+@admin_required
 def admindashboard():
     alltodo = ContactUs.query.all()
     alluser = User.query.all()
     return render_template("admindashboard.html",alltodo=alltodo, alluser=alluser)
 
 @app.route("/reg",methods=['GET', 'POST'])
+@admin_required
 def reg():
     form = RegisterForm()
 
-    if form.validate_on_submit():
+    if form.validate_on_submit() and UserAdmin.query.filter_by(username=form.username.data).first() is None:
         hashed_password = bcrypt.generate_password_hash(form.password.data)
         new_user = UserAdmin(username=form.username.data, password=hashed_password)
         db.session.add(new_user)
@@ -408,9 +430,19 @@ def reg():
     return render_template("reg.html", form=form)
 
 
+@app.cli.command("create-admin")
+@click.argument("username")
+@click.password_option()
+def create_admin(username, password):
+    """The first administrator: flask --app app create-admin NAME"""
+    db.session.add(UserAdmin(username=username, password=bcrypt.generate_password_hash(password)))
+    db.session.commit()
+    click.echo(f"{username} can log in at /AdminLogin")
+
+
 # The database is not part of the repository: create the empty tables on the first start.
 with app.app_context():
     db.create_all()
 
 if __name__ == "__main__":
-    app.run(debug=True,port=8000)
+    app.run(port=8000)

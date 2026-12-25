@@ -1,0 +1,12 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  tests:
+    runs-on: ubuntu-24.04  # newer images have no Python 3.9, which these versions need
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      - run: pip install -r requirements.txt pytest --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pytest -q tests

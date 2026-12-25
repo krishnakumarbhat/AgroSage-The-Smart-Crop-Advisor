@@ -2,3 +2,4 @@ instance/
 *.db
 __pycache__/
 .env
+models/

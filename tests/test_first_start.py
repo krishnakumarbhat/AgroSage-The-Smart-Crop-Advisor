@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAVY = ("torch", "torchvision", "numpy", "pandas", "requests", "PIL", "config", "utils", "utils.model", "utils.fertilizer", "utils.disease")
+HEAVY = ("torch", "torchvision", "PIL", "utils", "utils.model", "utils.fertilizer", "utils.disease")
 
 
 def start_copy(folder, monkeypatch):
